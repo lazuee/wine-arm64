@@ -54,4 +54,6 @@ not a patch.
 
 - A cold first build compiles Mesa, GStreamer, FEX, DXMT and vkd3d-proton from
   source and can take a few hours; a rolling `ccache` speeds later runs.
-- To build a different FEX commit, pass `fex_ref` when running a workflow.
+- The Wine source is pinned to the exact commit each release was built from
+  (`wine_ref`), because mach9's `pins/wine-src.ref` is a moving branch that has
+  drifted past these releases. Pass `wine_ref` or `fex_ref` to override.

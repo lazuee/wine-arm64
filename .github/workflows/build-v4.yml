@@ -15,6 +15,10 @@ on:
         description: athei/mach9 commit whose scripts and pins build v0.4.0
         default: cc71942acedec93aa48c98fcdba73ddf0f383399
         type: string
+      wine_ref:
+        description: athei/wine commit to build (v0.4.0's pin; the mach9 branch ref has drifted past it)
+        default: 501796b0ed15759127c2a5f415d31570cdee34f3
+        type: string
       fex_ref:
         description: lazuee/FEX ref to build (empty for the pin in the workflow)
         default: ""
@@ -60,8 +64,9 @@ jobs:
       - name: Read the Wine source ref
         id: ref
         run: |
-          ref=$(tr -d '[:space:]' < scripts/pins/wine-src.ref)
-          [ -n "$ref" ] || { echo "pins/wine-src.ref names no ref."; exit 1; }
+          ref="${{ inputs.wine_ref }}"
+          [ -n "$ref" ] || ref=$(tr -d '[:space:]' < scripts/pins/wine-src.ref)
+          [ -n "$ref" ] || { echo "no Wine ref (wine_ref input or pins/wine-src.ref)."; exit 1; }
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
 
       # The whole history without file contents: the build writes `git
