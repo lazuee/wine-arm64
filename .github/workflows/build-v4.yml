@@ -132,6 +132,14 @@ jobs:
       - name: Install the Homebrew formulae
         uses: ./scripts/.github/actions/brew
 
+      # Mesa's stage-1 host tools find bison on PATH (only stage-2 names it by
+      # path) and macOS ships bison 2.3, too old for Mesa. Put Homebrew's
+      # keg-only bison (DEPS_FORMULAE in profile.sh) ahead of it.
+      - name: Put Homebrew's bison on PATH
+        run: |
+          SCRIPT_DIR=scripts/bin . scripts/bin/lib/profile.sh
+          echo "$DEPS_PREFIX/opt/bison/bin" >> "$GITHUB_PATH"
+
       # The compilers go through the ccache of the Homebrew formulae
       # (WINE_BUILD_CCACHE in profile.sh), as in mach9's release.yml.
       - name: Compute the cache keys
