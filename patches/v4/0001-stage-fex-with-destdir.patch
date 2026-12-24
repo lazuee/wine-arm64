@@ -1,0 +1,29 @@
+From 046308bb3b10462bb2cdd467a4ecbe40b1ac68d0 Mon Sep 17 00:00:00 2001
+From: lazuee <91590512+lazuee@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 01:33:56 +0800
+Subject: [PATCH] Stage FEX with DESTDIR so its data files stay in the tree
+
+cmake --install --prefix leaves FEX's data files at their absolute
+/usr/local destination; DESTDIR relocates them into the staging tree.
+---
+ bin/build-fex.sh | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/bin/build-fex.sh b/bin/build-fex.sh
+index 5e93190..7c12f71 100755
+--- a/bin/build-fex.sh
++++ b/bin/build-fex.sh
+@@ -169,7 +169,9 @@ echo "==> Staging FEX into $FEX_DIST..."
+ install="$FEX_BUILD_DIR/install"
+ remove_tree "$install"
+ for t in wow64 arm64ec unixlib; do
+-    cmake --install "$FEX_BUILD_DIR/$t" --prefix "$install" >/dev/null
++    # FEX's data files have an absolute destination under /usr/local, which
++    # --prefix does not move and only DESTDIR keeps inside $install.
++    DESTDIR="$install" cmake --install "$FEX_BUILD_DIR/$t" --prefix / >/dev/null
+ done
+ part="$FEX_DIST.part"
+ claim_tree "$part" fex-dist 1
+-- 
+2.50.1 (Apple Git-155)
+

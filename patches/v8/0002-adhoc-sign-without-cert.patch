@@ -1,0 +1,209 @@
+From a7f05d4f79ccb4bad386201712d0a9a53d86c68f Mon Sep 17 00:00:00 2001
+From: lazuee <91590512+lazuee@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 01:34:03 +0800
+Subject: [PATCH] Build an ad-hoc-signed bundle on a host without the cert
+ (LOADER_ADHOC)
+
+Sign the loader ad hoc when the team's certificate is absent. Such a
+bundle does not start, so require --skip-smoke and read the version
+from the build tree. When it is checked on a macOS older than the
+floor, verify the libraries that need newer functions against the SDK
+instead of dlopen (check_sdk_imports), as macOS 27's pipe2 shows.
+---
+ bin/bundle-wine.sh | 98 +++++++++++++++++++++++++++++++++++++++-------
+ 1 file changed, 84 insertions(+), 14 deletions(-)
+
+diff --git a/bin/bundle-wine.sh b/bin/bundle-wine.sh
+index 967fcbc..e924583 100755
+--- a/bin/bundle-wine.sh
++++ b/bin/bundle-wine.sh
+@@ -912,15 +912,29 @@ check_rpath_deps() {
+ # load. A missing dependency otherwise only shows when Wine tries the
+ # library at run time, and Wine falls back without it (no FreeType, for
+ # one). The program comes from smoke/dlopen.c.
++# With LOADER_ADHOC=1 on a Mac older than the floor, a dylib can also fail
++# because that macOS lacks a system function it imports. dyld only looks for
++# functions once it has found every library, so there the SDK has to have the
++# dylib's imports instead (check_sdk_imports). DYLIBS_BY_SDK counts those.
+ check_dylibs_load() {
+-    local f bad=0
++    local f bad=0 old=0 log="$TMP_DIR/dlopen.log"
++    DYLIBS_BY_SDK=0
++    if [ "$LOADER_ADHOC" = 1 ] && macos_newer "$MACOS_FLOOR" "$(sw_vers -productVersion)"; then
++        old=1
++    fi
+     xcrun clang -O2 -o "$TMP_DIR/dlopen" "$REPO_DIR/smoke/dlopen.c"
+     for f in "$@"; do
+-        if ! env -u DYLD_LIBRARY_PATH -u DYLD_FALLBACK_LIBRARY_PATH \
++        if env -u DYLD_LIBRARY_PATH -u DYLD_FALLBACK_LIBRARY_PATH \
+                 -u DYLD_FRAMEWORK_PATH -u DYLD_FALLBACK_FRAMEWORK_PATH \
+-                -u DYLD_INSERT_LIBRARIES "$TMP_DIR/dlopen" "$f"; then
+-            bad=1
++                -u DYLD_INSERT_LIBRARIES "$TMP_DIR/dlopen" "$f" 2>"$log"; then
++            continue
++        fi
++        if [ "$old" -eq 1 ] && grep "Symbol not found: " "$log" >/dev/null && check_sdk_imports "$f"; then
++            DYLIBS_BY_SDK=$((DYLIBS_BY_SDK + 1))
++            continue
+         fi
++        cat "$log"
++        bad=1
+     done
+     if [ "$bad" -ne 0 ]; then
+         echo "Error: bundled libraries do not load; the bundle is not self-contained"
+@@ -928,6 +942,27 @@ check_dylibs_load() {
+     fi
+ }
+ 
++# check_sdk_imports <dylib>: succeed when each symbol the dylib imports is
++# exported by a library it loads, which is one of the bundle's or a system
++# one as the SDK describes it. The linker decides, on a library made of
++# nothing but those imports, and names any it does not find.
++check_sdk_imports() {
++    local f="$1" sdk dep libs=()
++    sdk=$(xcrun --sdk macosx --show-sdk-path) || return 1
++    while IFS= read -r dep; do
++        case "$dep" in
++            @loader_path/*) libs+=("$(dirname "$f")/${dep#@loader_path/}") ;;
++            *) libs+=("$sdk${dep%.dylib}.tbd") ;;
++        esac
++    done < <(otool -l "$f" | awk '
++        $1 == "cmd" { load = ($2 ~ /^LC_(LOAD|REEXPORT)(_WEAK)?_DYLIB$/) }
++        load && $1 == "name" { print $2 }')
++    nm -u "$f" | awk 'BEGIN { print ".data\n.p2align 3" } { print ".quad \"" $1 "\"" }' > "$TMP_DIR/imports.s"
++    grep '^\.quad' "$TMP_DIR/imports.s" >/dev/null || return 1
++    xcrun clang -arch arm64 -dynamiclib -mmacosx-version-min="$MACOS_FLOOR" \
++        -o "$TMP_DIR/imports.dylib" "$TMP_DIR/imports.s" "${libs[@]}"
++}
++
+ # check_minos <path>...: report every Mach-O under the paths whose minos is
+ # newer than MACOS_FLOOR, then exit with --strict-floor or warn without it.
+ # This looks at executables, .dylib and .so files, and skips files with no
+@@ -5406,8 +5441,12 @@ check_build_loader() {
+ # loader_preflight: read LOADER_PROFILE and find the signing identity, or
+ # exit. Sets LOADER_PLIST (the decoded profile), LOADER_TEAM,
+ # LOADER_BUNDLE_ID, LOADER_IDENTITY (the certificate's SHA-1) and
+-# LOADER_IDENTITY_NAME. Runs before anything is deleted, so a bad profile
+-# costs nothing.
++# LOADER_IDENTITY_NAME, and the two lines codesign prints for a file that
++# identity signed (LOADER_SIGNER, LOADER_SIGNER_TEAM). Runs before anything
++# is deleted, so a bad profile costs nothing. LOADER_ADHOC=1 signs the bundle
++# ad hoc, for a host without that team's certificate. The kernel kills such a
++# loader at exec, so the bundle runs nowhere until the team signs it.
++LOADER_ADHOC="${LOADER_ADHOC:-0}"
+ loader_preflight() {
+     local expires now certs cert i id
+     if [ ! -f "$LOADER_PROFILE" ]; then
+@@ -5451,6 +5490,19 @@ loader_preflight() {
+         certs="$certs $(printf '%s' "$cert" | base64 --decode | shasum -a 1 | cut -d' ' -f1 | tr a-f A-F)"
+         i=$((i + 1))
+     done
++    if [ "$LOADER_ADHOC" = 1 ]; then
++        if [ "$SKIP_SMOKE" -eq 0 ]; then
++            echo "Error: LOADER_ADHOC=1 needs --skip-smoke, since macOS does not start its loader"
++            exit 1
++        fi
++        LOADER_IDENTITY=-
++        LOADER_IDENTITY_NAME="nobody (ad hoc)"
++        LOADER_SIGNER="Signature=adhoc"
++        LOADER_SIGNER_TEAM="TeamIdentifier=not set"
++        LOADER_TIMESTAMP=0
++        echo "  Loader: $LOADER_BUNDLE_ID, signed ad hoc (LOADER_ADHOC), which macOS does not start."
++        return
++    fi
+     LOADER_IDENTITY=""
+     for id in $(security find-identity -v -p codesigning \
+                 | awk -v team="($LOADER_TEAM)\"" 'index($0, team) { print $2 }'); do
+@@ -5466,6 +5518,8 @@ loader_preflight() {
+     fi
+     LOADER_IDENTITY_NAME=$(security find-identity -v -p codesigning \
+         | awk -v id="$LOADER_IDENTITY" '$2 == id { sub(/^[^"]*"/, ""); sub(/"$/, ""); print; exit }')
++    LOADER_SIGNER="Authority=$LOADER_IDENTITY_NAME"
++    LOADER_SIGNER_TEAM="TeamIdentifier=$LOADER_TEAM"
+     echo "  Loader: $LOADER_BUNDLE_ID, signed by $LOADER_IDENTITY_NAME (profile expires $expires)."
+ }
+ 
+@@ -5589,8 +5643,8 @@ check_machos() {
+                 ;;
+         esac
+         ok=1
+-        if ! grep -qxF "Authority=$LOADER_IDENTITY_NAME" <<< "$info" \
+-            || ! grep -qxF "TeamIdentifier=$LOADER_TEAM" <<< "$info"; then
++        if ! grep -qxF "$LOADER_SIGNER" <<< "$info" \
++            || ! grep -qxF "$LOADER_SIGNER_TEAM" <<< "$info"; then
+             echo "FAIL(not $LOADER_IDENTITY_NAME) $f"
+             ok=0
+         fi
+@@ -5735,6 +5789,17 @@ loader_timestamp_flag() {
+     if [ "$LOADER_TIMESTAMP" = 1 ]; then echo --timestamp; else echo --timestamp=none; fi
+ }
+ 
++# bundle_wine_version <bundle>: what its bin/wine --version prints. A loader
++# signed ad hoc does not start (LOADER_ADHOC), so there it is the version the
++# build compiled into ntdll.so, which the loader would print.
++bundle_wine_version() {
++    if [ "$LOADER_ADHOC" = 1 ]; then
++        wine_build_version "$BUILD_DIR"
++    else
++        "$1/bin/wine" --version
++    fi
++}
++
+ # check_loader_app [<bundle>]: fail unless wine.app carries a valid signature
+ # by the profile's team with the entitlements package_loader gave it, every
+ # Mach-O file in it is signed for notarization, and the root of the bundle is
+@@ -5768,7 +5833,7 @@ check_loader_app() {
+         set -o pipefail
+         find "$app" -type f -print0 | macho_scan > "$TMP_DIR/app-machos"
+     )
+-    export LOADER_IDENTITY_NAME LOADER_TEAM LOADER_TIMESTAMP
++    export LOADER_IDENTITY_NAME LOADER_SIGNER LOADER_SIGNER_TEAM LOADER_TIMESTAMP
+     export -f check_machos
+     # pipefail in a subshell, so a batch that died fails the step; the
+     # count of OK lines below catches one that died without a status.
+@@ -5794,8 +5859,8 @@ check_loader_app() {
+     echo "  wine.app's $count Mach-O files are signed by $LOADER_IDENTITY_NAME with the"
+     echo "  hardened runtime and the loader's timestamp setting, or by Apple."
+     info=$(codesign -dvv "$app" 2>&1)
+-    if ! grep -qxF "Authority=$LOADER_IDENTITY_NAME" <<< "$info" \
+-        || ! grep -qxF "TeamIdentifier=$LOADER_TEAM" <<< "$info"; then
++    if ! grep -qxF "$LOADER_SIGNER" <<< "$info" \
++        || ! grep -qxF "$LOADER_SIGNER_TEAM" <<< "$info"; then
+         echo "Error: wine.app is not signed by $LOADER_IDENTITY_NAME:"
+         echo "$info"
+         exit 1
+@@ -5878,7 +5943,7 @@ check_loader_app() {
+     echo "  wine.app is $LOADER_BUNDLE_ID, named Mach9 and supports Game Mode."
+     # The version keys write_loader_info_plist took from the Wine source,
+     # against what the signed loader prints.
+-    if ! version=$("$bundle/bin/wine" --version) || [ -z "$version" ]; then
++    if ! version=$(bundle_wine_version "$bundle") || [ -z "$version" ]; then
+         echo "Error: $bundle/bin/wine --version failed"
+         exit 1
+     fi
+@@ -7100,7 +7165,12 @@ echo "  All binaries clean, no ${LEAK_PREFIXES// / or } references, no @rpath de
+ # With nothing left that points outside the bundle, a library that loads
+ # has found every dependency inside it.
+ check_dylibs_load "$EXT_DIR"/*.dylib "$EXT_DIR"/gstreamer-1.0/*.dylib
+-echo "  Every dylib in lib/external and lib/external/gstreamer-1.0 loads."
++if [ "$DYLIBS_BY_SDK" -eq 0 ]; then
++    echo "  Every dylib in lib/external and lib/external/gstreamer-1.0 loads."
++else
++    echo "  Every dylib in lib/external and lib/external/gstreamer-1.0 loads, except $DYLIBS_BY_SDK that need"
++    echo "  functions newer than this Mac's macOS $(sw_vers -productVersion); the SDK has all of them."
++fi
+ check_gstreamer
+ 
+ # The Direct3D backends and everything else copied in rather than built,
+@@ -7228,7 +7298,7 @@ done
+ # from one build: its first line is what bin/wine --version prints.
+ if [ "$RUNTIME_ONLY" -eq 0 ] && [ -f "$WINE_DIR/lib/wine/tests/VERSION" ]; then
+     tests_version=$(head -n 1 "$WINE_DIR/lib/wine/tests/VERSION")
+-    if ! wine_version=$("$WINE_DIR/bin/wine" --version) || [ -z "$wine_version" ]; then
++    if ! wine_version=$(bundle_wine_version "$WINE_DIR") || [ -z "$wine_version" ]; then
+         echo "  ERROR: bin/wine --version failed"
+         MISSING=1
+     elif [ "$tests_version" != "$wine_version" ]; then
+-- 
+2.50.1 (Apple Git-155)
+

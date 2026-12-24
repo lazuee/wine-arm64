@@ -1,0 +1,225 @@
+name: build v4
+
+# Builds the arm64 Wine bundle of athei/mach9 v0.4.0 with FEX from the
+# lazuee/FEX fork, on GitHub's macOS 27 runner (xcode-27), the way
+# mybaixinyu/wowsilicon-arm64 builds it: check out mach9's own build scripts
+# at the release commit, apply this repo's patches, and reuse the signed
+# wine.app loader from the matching mach9 release, since this repo holds no
+# signing certificate. v0.4.0's loader is a small app and the rest of the
+# tree loads through it, so the bundle this produces runs. Uploaded as a
+# build artifact. Manual only.
+on:
+  workflow_dispatch:
+    inputs:
+      mach9_ref:
+        description: athei/mach9 commit whose scripts and pins build v0.4.0
+        default: cc71942acedec93aa48c98fcdba73ddf0f383399
+        type: string
+      fex_ref:
+        description: lazuee/FEX ref to build (empty for the pin in the workflow)
+        default: ""
+        type: string
+      loader_release:
+        description: athei/mach9 release whose signed wine.app loader is reused
+        default: v0.4.0
+        type: string
+
+permissions:
+  contents: read
+
+# bash -eo pipefail, so a failure inside a pipe fails the step.
+defaults:
+  run:
+    shell: bash
+
+env:
+  FEX_REPO: https://github.com/lazuee/FEX
+  FEX_PIN: adf45136d4da95e3a474ea0c05a910733f6773a7
+  PATCHSET: v4
+
+jobs:
+  build:
+    # GitHub's macOS 27 image; mach9 v0.4.0 and its reused loader build here.
+    runs-on: xcode-27
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: ci
+
+      # mach9's build scripts take the workspace, the parent of scripts/, as
+      # the root of their layout: the Wine source in src/, downloads in
+      # cache/, the trees under build/ and the bundle in dist/.
+      - uses: actions/checkout@v7
+        with:
+          repository: athei/mach9
+          ref: ${{ inputs.mach9_ref }}
+          path: scripts
+          persist-credentials: false
+
+      - name: Read the Wine source ref
+        id: ref
+        run: |
+          ref=$(tr -d '[:space:]' < scripts/pins/wine-src.ref)
+          [ -n "$ref" ] || { echo "pins/wine-src.ref names no ref."; exit 1; }
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+      # The whole history without file contents: the build writes `git
+      # describe` into ntdll, and the notes name it.
+      - uses: actions/checkout@v7
+        with:
+          repository: athei/wine
+          ref: ${{ steps.ref.outputs.ref }}
+          path: src
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      # athei/wine carries no Wine release tags, so git describe would find
+      # none. The tag the source is based on comes from the Wine mirror.
+      - name: Fetch the Wine release tag
+        run: |
+          version=$(sed -n 's/^Wine version //p' src/VERSION)
+          git -C src fetch --quiet --no-tags https://github.com/wine-mirror/wine \
+            "refs/tags/wine-$version:refs/tags/wine-$version"
+          git -C src describe HEAD
+
+      # One commit per change, so the scripts tree is clean and package.sh,
+      # which refuses uncommitted changes and names commits, is happy.
+      - name: Apply patches and point FEX at the fork
+        run: |
+          shopt -s nullglob
+          commit() {
+            git -C "$1" add -A
+            local date; date=$(git -C "$1" log -1 --format=%cI)
+            GIT_AUTHOR_DATE=$date GIT_COMMITTER_DATE=$date \
+              git -C "$1" -c user.name=wine-arm64 -c user.email=wine-arm64@users.noreply.github.com \
+              commit --quiet -m "$2"
+          }
+          for p in "$GITHUB_WORKSPACE/ci/patches/$PATCHSET"/*.patch; do
+            git -C scripts apply --verbose "$p"
+            commit scripts "ci: $(basename "$p" .patch)"
+          done
+          fex_ref="${{ inputs.fex_ref }}"; [ -n "$fex_ref" ] || fex_ref="$FEX_PIN"
+          printf '%s\n' "$fex_ref" > scripts/pins/fex-src.ref
+          commit scripts "ci: build FEX from $FEX_REPO at $fex_ref"
+          git -C scripts log --oneline -5
+
+      - name: Report the runner, select Xcode and its Metal toolchain
+        run: scripts/bin/ci/host.sh --metal
+
+      # This repo cannot sign the loader, so bundle-wine.sh reuses the already
+      # signed wine.app from the matching mach9 release (LOADER_RELEASE, added
+      # by the patch above). Verify the asset's digest before the long build.
+      - name: Fetch the signed loader from the mach9 release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ inputs.loader_release }}
+        run: |
+          asset="wine-$RELEASE-macos-arm64.tar.xz"
+          digest=$(gh api "repos/athei/mach9/releases/tags/$RELEASE" \
+            --jq ".assets[] | select(.name == \"$asset\") | .digest")
+          [ -n "$digest" ] || { echo "Error: $RELEASE has no $asset"; exit 1; }
+          gh release download "$RELEASE" -R athei/mach9 -p "$asset" -D "$RUNNER_TEMP"
+          echo "${digest#sha256:}  $RUNNER_TEMP/$asset" | shasum -a 256 -c
+          echo "LOADER_RELEASE=$RUNNER_TEMP/$asset" >> "$GITHUB_ENV"
+
+      - name: Install the Homebrew formulae
+        uses: ./scripts/.github/actions/brew
+
+      # The compilers go through the ccache of the Homebrew formulae
+      # (WINE_BUILD_CCACHE in profile.sh), as in mach9's release.yml.
+      - name: Compute the cache keys
+        id: keys
+        run: |
+          SCRIPT_DIR=scripts/bin . scripts/bin/lib/profile.sh
+          . scripts/pins/redist.env
+          redist=$(scripts/bin/ci/pins-key.sh MTLD3D_ LLVM_MINGW_ UNO_FLUENT_ICONS_)
+          {
+            echo "redist=redist-$redist"
+            echo "ccache-prefix=ccache-$ImageOS-"
+            echo "ccache=ccache-$ImageOS-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "WINE_BUILD_CCACHE=$DEPS_PREFIX/bin/ccache"
+            echo "CCACHE_DIR=$RUNNER_TEMP/ccache"
+            echo "CCACHE_MAXSIZE=3G"
+          } >> "$GITHUB_ENV"
+
+      # The downloads redist.env pins (mtld3d, the icon font): checked against
+      # their SHA-256 whether cached or not.
+      - name: Cache the pinned downloads
+        uses: actions/cache@v6
+        with:
+          path: cache
+          key: ${{ steps.keys.outputs.redist }}
+
+      - name: Install llvm-mingw
+        run: |
+          scripts/bin/ci/llvm-mingw.sh "$HOME/llvm-mingw"
+          echo "MINGW_DIR=$HOME/llvm-mingw" >> "$GITHUB_ENV"
+
+      - name: Add the Rust target
+        run: rustup target add aarch64-apple-darwin
+
+      - name: Cache the cargo registry
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-${{ hashFiles('scripts/Cargo.lock', 'scripts/compatdb/Cargo.lock') }}
+
+      # A rolling ccache: restore the newest of the prefix, save this run's.
+      # No per-component dist caches here (unlike mach9's release.yml); every
+      # component is built, with ccache making the recompiles fast.
+      - name: Restore the ccache directory
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ${{ steps.keys.outputs.ccache }}
+          restore-keys: ${{ steps.keys.outputs.ccache-prefix }}
+
+      - name: Reset the ccache statistics
+        run: '"$WINE_BUILD_CCACHE" --zero-stats'
+
+      - name: Build
+        id: build
+        run: scripts/bin/build-wine.sh
+
+      - name: Report the ccache statistics
+        if: always() && steps.build.conclusion != 'skipped'
+        run: '"$WINE_BUILD_CCACHE" --show-stats'
+
+      - name: Save the ccache directory
+        if: always() && steps.build.conclusion != 'skipped'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ${{ steps.keys.outputs.ccache }}
+
+      # Not --strict-floor: for local use, built from local patch commits.
+      - name: Bundle
+        run: scripts/bin/bundle-wine.sh --symbols --yes
+
+      # wine-<name>-macos-arm64.tar.xz, its symbols archive and the components
+      # notes, into RUNNER_TEMP/release.
+      - name: Package
+        id: pkg
+        run: |
+          name="v0.4.0-fex-$(git -C src describe --tags --always)"
+          scripts/bin/ci/package.sh "$name" "$RUNNER_TEMP/release"
+          (cd "$RUNNER_TEMP/release" && shasum -a 256 "wine-$name-macos-arm64.tar.xz" \
+            | tee "wine-$name-macos-arm64.tar.xz.sha256")
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wine-${{ steps.pkg.outputs.name }}
+          path: |
+            ${{ runner.temp }}/release/wine-${{ steps.pkg.outputs.name }}-macos-arm64.tar.xz
+            ${{ runner.temp }}/release/wine-${{ steps.pkg.outputs.name }}-macos-arm64.tar.xz.sha256
+            ${{ runner.temp }}/release/wine-${{ steps.pkg.outputs.name }}-macos-arm64-symbols.tar.xz
+            ${{ runner.temp }}/release/notes.md
+          if-no-files-found: error
+          retention-days: 14

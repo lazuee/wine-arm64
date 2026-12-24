@@ -1,0 +1,69 @@
+From e5c5397528f54d86cab64dc3c8b67e45a0b4f5d3 Mon Sep 17 00:00:00 2001
+From: lazuee <91590512+lazuee@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 01:33:56 +0800
+Subject: [PATCH] Take the signed loader from a release archive
+ (LOADER_RELEASE)
+
+On a host without the loader team's certificate, unpack wine.app from
+the matching Mach9 release instead of signing the loader built here,
+and take its signer from the profile so check_loader_app still rejects
+an app anyone else signed.
+---
+ bin/bundle-wine.sh | 27 ++++++++++++++++++++++++++-
+ 1 file changed, 26 insertions(+), 1 deletion(-)
+
+diff --git a/bin/bundle-wine.sh b/bin/bundle-wine.sh
+index edced82..a2c50f1 100755
+--- a/bin/bundle-wine.sh
++++ b/bin/bundle-wine.sh
+@@ -2836,7 +2836,12 @@ check_test_components() {
+ # exit. Sets LOADER_PLIST (the decoded profile), LOADER_TEAM,
+ # LOADER_BUNDLE_ID, LOADER_IDENTITY (the certificate's SHA-1) and
+ # LOADER_IDENTITY_NAME. Runs before anything is deleted, so a bad profile
+-# costs nothing.
++# costs nothing. LOADER_RELEASE names the archive of the Mach9 release built
++# from this Wine commit, for a host without that team's certificate: the
++# bundle then gets the wine.app in it, as the team signed it, and the loader
++# built here is left out.
++LOADER_RELEASE="${LOADER_RELEASE:-}"
++LOADER_MEMBER="wine/lib/wine/$UNIX_DIR/wine.app"
+ loader_preflight() {
+     local expires now appid certs cert i id
+     if [ ! -f "$LOADER_PROFILE" ]; then
+@@ -2888,6 +2893,19 @@ loader_preflight() {
+         certs="$certs $(printf '%s' "$cert" | base64 --decode | shasum -a 1 | cut -d' ' -f1 | tr a-f A-F)"
+         i=$((i + 1))
+     done
++    if [ -n "$LOADER_RELEASE" ]; then
++        if ! tar -tf "$LOADER_RELEASE" "$LOADER_MEMBER/Contents/MacOS/wine" >/dev/null 2>&1; then
++            echo "Error: LOADER_RELEASE=$LOADER_RELEASE holds no $LOADER_MEMBER"
++            exit 1
++        fi
++        # From the profile and not from the app, so check_loader_app rejects
++        # an app that anyone else signed.
++        LOADER_IDENTITY_NAME=$(plutil -extract DeveloperCertificates.0 raw -o - "$LOADER_PLIST" \
++            | base64 --decode | /usr/bin/openssl x509 -inform DER -noout -subject -nameopt multiline \
++            | sed -n 's/^ *commonName *= //p')
++        echo "  Loader: $LOADER_BUNDLE_ID, signed by $LOADER_IDENTITY_NAME in ${LOADER_RELEASE##*/}."
++        return
++    fi
+     LOADER_IDENTITY=""
+     for id in $(security find-identity -v -p codesigning \
+                 | awk -v team="($LOADER_TEAM)\"" 'index($0, team) { print $2 }'); do
+@@ -2956,6 +2974,13 @@ package_loader() {
+         echo "Error: no loader binary at $UNIX_DIR/wine"
+         exit 1
+     fi
++    if [ -n "$LOADER_RELEASE" ]; then
++        tar -xf "$LOADER_RELEASE" -C "$WINE_DIR" --strip-components 1 "$LOADER_MEMBER"
++        ln -sf wine.app/Contents/MacOS/wine "$unixdir/wine"
++        ln -sf "../lib/wine/$UNIX_DIR/wine.app/Contents/MacOS/wine" "$WINE_DIR/bin/wine"
++        echo "    wine.app ($LOADER_BUNDLE_ID, from ${LOADER_RELEASE##*/})"
++        return
++    fi
+     version=$("$unixdir/wine" --version 2>/dev/null | sed 's/^wine-//')
+     [ -n "$version" ] || version=0
+     mkdir -p "$app/Contents/MacOS"
+-- 
+2.50.1 (Apple Git-155)
+
