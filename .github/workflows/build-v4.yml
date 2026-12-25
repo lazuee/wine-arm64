@@ -147,8 +147,11 @@ jobs:
         run: |
           SCRIPT_DIR=scripts/bin . scripts/bin/lib/profile.sh
           . scripts/pins/redist.env
+          xcode=$(xcodebuild -version | awk 'NR == 1 { print $2 }')
+          llvm15=$(scripts/bin/ci/pins-key.sh LLVM15_)
           redist=$(scripts/bin/ci/pins-key.sh MTLD3D_ LLVM_MINGW_ UNO_FLUENT_ICONS_)
           {
+            echo "llvm15=dxmt-llvm15-$LLVM15_GIT_COMMIT-floor$MACOS_FLOOR-xcode$xcode-$ImageOS-$llvm15"
             echo "redist=redist-$redist"
             echo "ccache-prefix=ccache-$ImageOS-"
             echo "ccache=ccache-$ImageOS-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
@@ -183,9 +186,70 @@ jobs:
             ~/.cargo/git
           key: cargo-${{ hashFiles('scripts/Cargo.lock', 'scripts/compatdb/Cargo.lock') }}
 
-      # A rolling ccache: restore the newest of the prefix, save this run's.
-      # No per-component dist caches here (unlike mach9's release.yml); every
-      # component is built, with ccache making the recompiles fast.
+      # One cache per staged dist, keyed on the KEY its build script would
+      # write now (--print-key): the component's pinned commit, the hash of
+      # its build script and profile.sh, and the compiler/SDK/tool versions.
+      # build-wine.sh calls each build-*.sh, which rebuilds only when its dist
+      # is absent or its KEY changed (skip_current_dist); with every other pin
+      # fixed, a rebuild recompiles FEX alone. FEX is deliberately not cached:
+      # its fork ref moves, so it is always rebuilt. Restored here, saved after
+      # the build.
+      - name: Compute the dist cache keys
+        id: dists
+        run: |
+          for c in mesa gstreamer gfxreconstruct dxmt vkd3d-proton; do
+            key=$(scripts/bin/build-$c.sh --print-key)
+            echo "$c: $key"
+            echo "${c%%-*}=dist-$c-$ImageOS-$(printf '%s\n' "$key" | shasum -a 256 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          done
+
+      - name: Restore Mesa's dist
+        id: mesa-dist
+        uses: actions/cache/restore@v6
+        with:
+          path: build/mesa/dist
+          key: ${{ steps.dists.outputs.mesa }}
+
+      - name: Restore GStreamer's dist
+        id: gstreamer-dist
+        uses: actions/cache/restore@v6
+        with:
+          path: build/gstreamer/dist
+          key: ${{ steps.dists.outputs.gstreamer }}
+
+      - name: Restore GFXReconstruct's dist
+        id: gfxreconstruct-dist
+        uses: actions/cache/restore@v6
+        with:
+          path: build/gfxreconstruct/dist
+          key: ${{ steps.dists.outputs.gfxreconstruct }}
+
+      - name: Restore DXMT's dist
+        id: dxmt-dist
+        uses: actions/cache/restore@v6
+        with:
+          path: build/dxmt/dist
+          key: ${{ steps.dists.outputs.dxmt }}
+
+      - name: Restore vkd3d-proton's dist
+        id: vkd3d-dist
+        uses: actions/cache/restore@v6
+        with:
+          path: build/vkd3d-proton/dist
+          key: ${{ steps.dists.outputs.vkd3d }}
+
+      # The LLVM 15 libraries DXMT's winemetal.so links; build-dxmt.sh builds
+      # them only when this directory holds no build of the pinned commit,
+      # which only happens when DXMT's own dist missed above.
+      - name: Restore DXMT's LLVM
+        id: llvm15-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: build/dxmt/llvm15
+          key: ${{ steps.keys.outputs.llvm15 }}
+
+      # A rolling ccache: restore the newest of the prefix, save this run's. It
+      # covers Wine itself (not dist-cached) and any component rebuilt above.
       - name: Restore the ccache directory
         uses: actions/cache/restore@v6
         with:
@@ -210,6 +274,63 @@ jobs:
         with:
           path: ${{ runner.temp }}/ccache
           key: ${{ steps.keys.outputs.ccache }}
+
+      # The key each complete dist is saved under, from the KEY its build
+      # wrote; none for a dist that is missing or incomplete.
+      - name: Compute the dist save keys
+        id: saves
+        if: always() && steps.build.conclusion != 'skipped'
+        run: |
+          for c in mesa gstreamer gfxreconstruct dxmt vkd3d-proton; do
+            dist=build/$c/dist
+            if [ -f "$dist/COMMIT" ] && [ -f "$dist/KEY" ]; then
+              echo "${c%%-*}=dist-$c-$ImageOS-$(shasum -a 256 < "$dist/KEY" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+            fi
+          done
+
+      # Each saved only when it was built (or rebuilt under a new key) this
+      # run, so a clean cache hit is not re-uploaded.
+      - name: Save Mesa's dist
+        if: always() && steps.saves.outputs.mesa != '' && (steps.mesa-dist.outputs.cache-hit != 'true' || steps.saves.outputs.mesa != steps.dists.outputs.mesa)
+        uses: actions/cache/save@v6
+        with:
+          path: build/mesa/dist
+          key: ${{ steps.saves.outputs.mesa }}
+
+      - name: Save GStreamer's dist
+        if: always() && steps.saves.outputs.gstreamer != '' && (steps.gstreamer-dist.outputs.cache-hit != 'true' || steps.saves.outputs.gstreamer != steps.dists.outputs.gstreamer)
+        uses: actions/cache/save@v6
+        with:
+          path: build/gstreamer/dist
+          key: ${{ steps.saves.outputs.gstreamer }}
+
+      - name: Save GFXReconstruct's dist
+        if: always() && steps.saves.outputs.gfxreconstruct != '' && (steps.gfxreconstruct-dist.outputs.cache-hit != 'true' || steps.saves.outputs.gfxreconstruct != steps.dists.outputs.gfxreconstruct)
+        uses: actions/cache/save@v6
+        with:
+          path: build/gfxreconstruct/dist
+          key: ${{ steps.saves.outputs.gfxreconstruct }}
+
+      - name: Save DXMT's dist
+        if: always() && steps.saves.outputs.dxmt != '' && (steps.dxmt-dist.outputs.cache-hit != 'true' || steps.saves.outputs.dxmt != steps.dists.outputs.dxmt)
+        uses: actions/cache/save@v6
+        with:
+          path: build/dxmt/dist
+          key: ${{ steps.saves.outputs.dxmt }}
+
+      - name: Save vkd3d-proton's dist
+        if: always() && steps.saves.outputs.vkd3d != '' && (steps.vkd3d-dist.outputs.cache-hit != 'true' || steps.saves.outputs.vkd3d != steps.dists.outputs.vkd3d)
+        uses: actions/cache/save@v6
+        with:
+          path: build/vkd3d-proton/dist
+          key: ${{ steps.saves.outputs.vkd3d }}
+
+      - name: Save DXMT's LLVM
+        if: always() && steps.llvm15-cache.outputs.cache-hit != 'true' && hashFiles('build/dxmt/llvm15/COMMIT') != ''
+        uses: actions/cache/save@v6
+        with:
+          path: build/dxmt/llvm15
+          key: ${{ steps.keys.outputs.llvm15 }}
 
       # Not --strict-floor: for local use, built from local patch commits.
       - name: Bundle
