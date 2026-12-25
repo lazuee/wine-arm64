@@ -38,7 +38,7 @@ defaults:
 
 env:
   FEX_REPO: https://github.com/lazuee/FEX
-  FEX_PIN: adf45136d4da95e3a474ea0c05a910733f6773a7
+  FEX_PIN: 1057d3bbf97a45280042d5596fc92f1c200e096d
   PATCHSET: v4
 
 jobs:
