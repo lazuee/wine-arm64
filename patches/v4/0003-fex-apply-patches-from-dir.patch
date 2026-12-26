@@ -1,0 +1,36 @@
+ci: apply FEX patches from FEX_PATCHES_DIR after checkout
+
+The CI build points FEX at upstream FEX-Emu/FEX and needs FineWine's macOS/16K-page/SMC
+patches on top. build-fex.sh clones and checks out FEX itself, so the patch step cannot reach
+the tree; apply them here, right after the detached checkout, the way FineWine's own
+build-fex.sh applies patches/fex. The workflow sets FEX_PATCHES_DIR to ci/fex-patches/<set>.
+
+diff --git a/bin/build-fex.sh b/bin/build-fex.sh
+index 5e93190..c0440fc 100644
+--- a/bin/build-fex.sh
++++ b/bin/build-fex.sh
+@@ -114,6 +114,24 @@ if git -C "$FEX_SRC" submodule status --recursive | grep '^[-+U]' >/dev/null; th
+ fi
+ FEX_COMMIT=$(git -C "$FEX_SRC" rev-parse HEAD)
+ echo "    at $FEX_COMMIT"
++
++# ── Patches (ci) ──────────────────────────────────────────────────────────
++# Applied to the freshly checked-out FEX tree before the trees are built, the
++# way FineWine's own build-fex.sh applies its patches/fex. FEX_PATCHES_DIR is
++# set by the CI workflow to the directory holding them; a plain build that
++# does not set it is unchanged. Working-tree only, no commit: the tree is a
++# detached checkout of FEX_REF and only these trees are built from it. FEX_DIST
++# is not cached, so the patched trees are rebuilt every run. The recorded
++# COMMIT stays the base FEX_REF; the applied patches are named in the log.
++if [ -n "${FEX_PATCHES_DIR:-}" ]; then
++    shopt -s nullglob
++    for fex_patch in "$FEX_PATCHES_DIR"/*.patch; do
++        echo "==> Applying FEX patch $(basename "$fex_patch")"
++        git -C "$FEX_SRC" apply --verbose "$fex_patch"
++    done
++    shopt -u nullglob
++fi
++
+ # Where the commit the trees were built from was recorded before FEX_DIST.
+ rm -f "$FEX_BUILD_DIR/COMMIT"
+ 

@@ -1,0 +1,69 @@
+cpuid: name an unknown ARM CPU as the host does (obsidian: VirtualApple)
+
+FineWine's patch reads Wine's ProcessorNameString and reports it ("Apple M3") for a CPU
+whose ID is unknown, which on a Mac is every one. ROS: Origin's anti-cheat rejects an Apple
+name and accepts Rosetta's "VirtualApple @ 2.50GHz", so the brand string is forced to that
+value instead of the host name (the obsidian engine's Capture-9 finding). The CPUID.cpp and
+HostFeatures.h halves are FineWine's unchanged.
+
+diff --git a/FEXCore/Source/Interface/Core/CPUID.cpp b/FEXCore/Source/Interface/Core/CPUID.cpp
+index 0c37df4..5eaa7f2 100644
+--- a/FEXCore/Source/Interface/Core/CPUID.cpp
++++ b/FEXCore/Source/Interface/Core/CPUID.cpp
+@@ -430,6 +430,18 @@ void CPUIDEmu::SetupHostHybridFlag() {
+       }
+     }
+   }
++
++  // FineWine: a CPU the table does not know is called what the host calls it ("Apple M3")
++  // rather than "Unknown ARM CPU". On a Mac that is every CPU: macOS does not tell programs
++  // the CPU's ID, so the table cannot be consulted.
++  const char* HostName = CTX->HostFeatures.HostProductName;
++  if (HostName && HostName[0]) {
++    for (size_t i = 0; i < Cores; ++i) {
++      if (PerCPUData[i].ProductName == ProductNames::ARM_UNKNOWN) {
++        PerCPUData[i].ProductName = HostName;
++      }
++    }
++  }
+ }
+ 
+ #else
+diff --git a/FEXCore/include/FEXCore/Core/HostFeatures.h b/FEXCore/include/FEXCore/Core/HostFeatures.h
+index c25d4a4..4989d77 100644
+--- a/FEXCore/include/FEXCore/Core/HostFeatures.h
++++ b/FEXCore/include/FEXCore/Core/HostFeatures.h
+@@ -135,5 +135,10 @@ struct HostFeatures {
+   // The Linux PID of this process. Useful for punching through perf-top information.
+   uint32_t ProcessPID {};
+   uint32_t pad2 {};
++
++  // FineWine: the host's own name for its CPU ("Apple M3"), used for a CPU whose ID is not in
++  // the product table, which on a Mac is every one (macOS does not tell programs the ID).
++  // Points at storage the frontend keeps for the life of the process; may be null.
++  const char* HostProductName {};
+ };
+ } // namespace FEXCore
+diff --git a/Source/Windows/Common/CPUFeatures.cpp b/Source/Windows/Common/CPUFeatures.cpp
+index 75a5237..d65e723 100644
+--- a/Source/Windows/Common/CPUFeatures.cpp
++++ b/Source/Windows/Common/CPUFeatures.cpp
+@@ -83,10 +83,18 @@ FEXCore::HostFeatures CPUFeatures::FetchHostFeatures(bool IsWine, FEXCore::HostF
+     ERROR_AND_DIE_FMT("Couldn't detect CPU features");
+   }
+ 
++  // obsidian (ROS: Origin): the CPU name in CPUID's brand string is what Rosetta reports,
++  // "VirtualApple @ 2.50GHz". The game's anti-cheat accepts that brand and rejects the host's
++  // real name ("Apple M3"), so it is forced here rather than read from Wine's
++  // ProcessorNameString. CPUID reports it for any CPU whose ID is unknown, which on a Mac is
++  // every one (macOS does not tell programs the ID; see HostFeatures::HostProductName).
++  static const char HostProductName[] = "VirtualApple @ 2.50GHz";
++
+   uint64_t CTR = ReadRegU64(Key, "CP 5801");
+   uint64_t MIDR = ReadRegU64(Key, "CP 4000");
+ 
+   FEXCore::HostFeatures HostFeatures = {};
++  HostFeatures.HostProductName = HostProductName;
+ 
+   for (uint32_t Idx = 0; Key; Key = OpenProcessorKey(++Idx)) {
+     // Truncate to 32-bits, top 32-bits are all reserved in MIDR

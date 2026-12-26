@@ -1,7 +1,8 @@
 name: build v4
 
-# Builds the arm64 Wine bundle of athei/mach9 v0.4.0 with FEX from the
-# lazuee/FEX fork, on GitHub's macOS 27 runner (xcode-27), the way
+# Builds the arm64 Wine bundle of athei/mach9 v0.4.0 with FEX from upstream
+# FEX-Emu/FEX (FEX-2612) plus FineWine's fex-patches/, on GitHub's macOS 27
+# runner (xcode-27), the way
 # mybaixinyu/wowsilicon-arm64 builds it: check out mach9's own build scripts
 # at the release commit, apply this repo's patches, and reuse the signed
 # wine.app loader from the matching mach9 release, since this repo holds no
@@ -20,7 +21,7 @@ on:
         default: 501796b0ed15759127c2a5f415d31570cdee34f3
         type: string
       fex_ref:
-        description: lazuee/FEX ref to build (empty for the pin in the workflow)
+        description: FEX-Emu/FEX ref to build (empty for the pin in the workflow; FineWine's fex-patches apply on top)
         default: ""
         type: string
       loader_release:
@@ -37,8 +38,8 @@ defaults:
     shell: bash
 
 env:
-  FEX_REPO: https://github.com/lazuee/FEX
-  FEX_PIN: c61a3a8222f507976f94f8bf6ee1edea95bf0763
+  FEX_REPO: https://github.com/FEX-Emu/FEX
+  FEX_PIN: 76adaa0f69d5534cd4d6978983d3a165ae39242c
   PATCHSET: v4
 
 jobs:
@@ -266,6 +267,10 @@ jobs:
 
       - name: Build
         id: build
+        env:
+          # build-fex.sh (patched by ci/patches/v4) applies these to the FEX
+          # tree it checks out, before building it.
+          FEX_PATCHES_DIR: ${{ github.workspace }}/ci/fex-patches/${{ env.PATCHSET }}
         run: scripts/bin/build-wine.sh
 
       - name: Report the ccache statistics
