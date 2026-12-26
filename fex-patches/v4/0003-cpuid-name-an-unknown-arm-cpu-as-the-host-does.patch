@@ -1,10 +1,13 @@
-cpuid: name an unknown ARM CPU as the host does (obsidian: VirtualApple)
+cpuid: report the CPU brand as the host does (obsidian: VirtualApple)
 
 FineWine's patch reads Wine's ProcessorNameString and reports it ("Apple M3") for a CPU
-whose ID is unknown, which on a Mac is every one. ROS: Origin's anti-cheat rejects an Apple
-name and accepts Rosetta's "VirtualApple @ 2.50GHz", so the brand string is forced to that
-value instead of the host name (the obsidian engine's Capture-9 finding). The CPUID.cpp and
-HostFeatures.h halves are FineWine's unchanged.
+whose ID is unknown. ROS: Origin's anti-cheat rejects an Apple name and accepts Rosetta's
+"VirtualApple @ 2.50GHz", so the brand string is forced to that value instead of the host
+name (the obsidian engine's Capture-9 finding). The override is unconditional, not
+FineWine's ARM_UNKNOWN-only form: athei/wine synthesises a real Apple MIDR (implementer
+0x61, part 0) into the "CP 4000" registry value, which the product table matches as Apple
+Silicon, so a conditional override would leave the real ARM identity exposed. The
+HostFeatures.h half is FineWine's unchanged.
 
 diff --git a/FEXCore/Source/Interface/Core/CPUID.cpp b/FEXCore/Source/Interface/Core/CPUID.cpp
 index 0c37df4..5eaa7f2 100644
@@ -15,15 +18,15 @@ index 0c37df4..5eaa7f2 100644
      }
    }
 +
-+  // FineWine: a CPU the table does not know is called what the host calls it ("Apple M3")
-+  // rather than "Unknown ARM CPU". On a Mac that is every CPU: macOS does not tell programs
-+  // the CPU's ID, so the table cannot be consulted.
++  // obsidian (ROS: Origin): force every core's product name to the host string so the
++  // CPUID brand always reports "VirtualApple @ 2.50GHz". athei/wine synthesises a real
++  // Apple MIDR (implementer 0x61, part 0) into "CP 4000", which the table above matches
++  // as Apple Silicon, so FineWine's ARM_UNKNOWN-only override would leave the real ARM
++  // identity exposed; the anti-cheat rejects an Apple name, so this override is unconditional.
 +  const char* HostName = CTX->HostFeatures.HostProductName;
 +  if (HostName && HostName[0]) {
 +    for (size_t i = 0; i < Cores; ++i) {
-+      if (PerCPUData[i].ProductName == ProductNames::ARM_UNKNOWN) {
-+        PerCPUData[i].ProductName = HostName;
-+      }
++      PerCPUData[i].ProductName = HostName;
 +    }
 +  }
  }
