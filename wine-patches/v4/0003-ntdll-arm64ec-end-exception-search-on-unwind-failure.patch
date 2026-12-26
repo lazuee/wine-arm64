@@ -1,0 +1,65 @@
+ntdll: arm64ec: end the exception search when a frame cannot be unwound
+
+During exception dispatch, call_seh_handlers walks the x64 frames with
+virtual_unwind. A VMProtect/TenProtect-packed x64 function (the NetEase
+AlphaGuard "agc.exe" protector, in a .tvm0/.tpNN section) can present a
+frame whose frame-register value (RBP) is garbage, so RtlVirtualUnwind2
+computes an establisher frame outside the stack and page-faults reading
+it. virtual_unwind then returns STATUS_INVALID_DISPOSITION.
+
+call_seh_handlers returned that status to the raiser, which raised a new
+exception; that exception's own search reached the same frame and faulted
+the same way, one level deeper each time, until the native exception stack
+overflowed and the thread was terminated ("FEX termination"). The game
+quit immediately on launch.
+
+Treat an unwind failure during the search like an invalid establisher
+frame: mark the record EXCEPTION_STACK_INVALID and stop, leaving the
+original exception unhandled instead of re-raising. Also stop a leaf
+unwind that makes no progress (same PC and SP after an already-unwound
+leaf), which otherwise spins on one frame: virtual_unwind looks up PC - 4
+for a return address, so the leaf check against LR can pass while
+restoring PC from LR changes nothing.
+
+diff --git a/dlls/ntdll/signal_arm64ec.c b/dlls/ntdll/signal_arm64ec.c
+index 92dc828..7f002c4 100644
+--- a/dlls/ntdll/signal_arm64ec.c
++++ b/dlls/ntdll/signal_arm64ec.c
+@@ -1323,9 +1323,37 @@ NTSTATUS call_seh_handlers( EXCEPTION_RECORD *rec, CONTEXT *orig_context )
+ 
+     for (;;)
+     {
++        ULONG64 prev_sp = context.Sp;
++
+         status = virtual_unwind( UNW_FLAG_EHANDLER, &dispatch, &context );
++        if (status == STATUS_INVALID_DISPOSITION)
++        {
++            /* virtual_unwind could not unwind this frame: the function had no
++             * usable unwind data, or RtlVirtualUnwind2 faulted reading a frame
++             * whose frame-register value is garbage (seen with VMProtect /
++             * TenProtect-packed x64 code under FEX). Returning the error
++             * re-raises it, and the new exception's own search reaches the same
++             * frame and faults again, growing the native stack until it
++             * overflows and the thread is killed. End the search unhandled,
++             * like an invalid establisher frame, instead. */
++            ERR( "unwind failed at pc %I64x, sp %I64x; ending search\n", context.Pc, prev_sp );
++            rec->ExceptionFlags |= EXCEPTION_STACK_INVALID;
++            break;
++        }
+         if (status != STATUS_SUCCESS) return status;
+ 
++        /* An ARM64 leaf restores PC from LR without moving SP. virtual_unwind
++         * looks up PC - 4 for a return address, so the leaf check against LR
++         * can pass while restoring PC from LR changes nothing. Stop once an
++         * already-unwound leaf has made no progress, rather than spin on it. */
++        if (dispatch.EstablisherFrame && !dispatch.FunctionEntry && dispatch.ControlPcIsUnwound &&
++            context.Pc == dispatch.ControlPc && context.Sp == prev_sp)
++        {
++            WARN( "stalled leaf unwind at pc %I64x, sp %I64x\n", context.Pc, prev_sp );
++            rec->ExceptionFlags |= EXCEPTION_STACK_INVALID;
++            break;
++        }
++
+     unwind_done:
+         if (!dispatch.EstablisherFrame) break;
+ 
