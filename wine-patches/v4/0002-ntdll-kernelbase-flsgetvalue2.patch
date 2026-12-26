@@ -1,0 +1,59 @@
+diff --git a/dlls/kernel32/kernel32.spec b/dlls/kernel32/kernel32.spec
+index 5d6de13..05e617a 100644
+--- a/dlls/kernel32/kernel32.spec
++++ b/dlls/kernel32/kernel32.spec
+@@ -524,6 +524,7 @@
+ @ stdcall -import FlsAlloc(ptr)
+ @ stdcall -import FlsFree(long)
+ @ stdcall -import FlsGetValue(long)
++@ stdcall -import FlsGetValue2(long)
+ @ stdcall -import FlsSetValue(long ptr)
+ @ stdcall -import FlushConsoleInputBuffer(long)
+ @ stdcall -import FlushFileBuffers(long)
+diff --git a/dlls/kernelbase/kernelbase.spec b/dlls/kernelbase/kernelbase.spec
+index d004e47..0daef1d 100644
+--- a/dlls/kernelbase/kernelbase.spec
++++ b/dlls/kernelbase/kernelbase.spec
+@@ -388,6 +388,7 @@
+ @ stdcall FlsAlloc(ptr)
+ @ stdcall FlsFree(long)
+ @ stdcall FlsGetValue(long)
++@ stdcall FlsGetValue2(long) ntdll.RtlFlsGetValue2
+ @ stdcall FlsSetValue(long ptr)
+ @ stdcall FlushConsoleInputBuffer(long)
+ @ stdcall FlushFileBuffers(long)
+diff --git a/dlls/ntdll/ntdll.spec b/dlls/ntdll/ntdll.spec
+index 14608fd..1bb104c 100644
+--- a/dlls/ntdll/ntdll.spec
++++ b/dlls/ntdll/ntdll.spec
+@@ -721,6 +721,7 @@
+ @ stdcall RtlFlsAlloc(ptr ptr)
+ @ stdcall RtlFlsFree(long)
+ @ stdcall RtlFlsGetValue(long ptr)
++@ stdcall RtlFlsGetValue2(long)
+ @ stdcall RtlFlsSetValue(long ptr)
+ @ stub RtlFlushPropertySet
+ # @ stub RtlFlushSecureMemoryCache
+diff --git a/dlls/ntdll/thread.c b/dlls/ntdll/thread.c
+index 1c25c8f..1e348cb 100644
+--- a/dlls/ntdll/thread.c
++++ b/dlls/ntdll/thread.c
+@@ -674,6 +674,18 @@ NTSTATUS WINAPI DECLSPEC_HOTPATCH RtlFlsGetValue( ULONG index, void **data )
+ }
+ 
+ 
++/***********************************************************************
++ *              RtlFlsGetValue2 (NTDLL.@)
++ */
++void * WINAPI DECLSPEC_HOTPATCH RtlFlsGetValue2( ULONG index )
++{
++    void *data;
++
++    if (RtlFlsGetValue( index, &data )) return NULL;
++    return data;
++}
++
++
+ /***********************************************************************
+  *              RtlProcessFlsData (NTDLL.@)
+  */
