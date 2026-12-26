@@ -1,0 +1,35 @@
+cpuid: report the hidden hypervisor leaves as Rosetta does
+
+ROS: Origin's anti-cheat (agc / NetEase AlphaGuard) reads CPUID leaf 0x40000000
+whatever the hypervisor bit says, as copy protection's virtual-machine checks do,
+and rejects the process unless it matches Rosetta - the x86 translation CrossOver
+runs under, which agc accepts. Measured under Rosetta, leaf 1's hypervisor bit is
+clear and leaves 0x40000000-0x4FFFFFFF return a fixed value (eax=7, ebx=ecx=0x340,
+edx=0) carrying no hypervisor vendor string.
+
+With the bit hidden FEX answered these leaves with its own "FEXIFEXIEMU" signature,
+which names the emulator, or - in the previous form of this patch - with zeros, a
+state no real CPU shows; agc rejected both. Report exactly what Rosetta does instead,
+so the FEX environment is indistinguishable from the accepted CrossOver one.
+
+A local obsidian patch; not for upstream (FEX does not take AI-written code).
+
+diff --git a/FEXCore/Source/Interface/Core/CPUID.h b/FEXCore/Source/Interface/Core/CPUID.h
+index e1e6dd2..f89c101 100644
+--- a/FEXCore/Source/Interface/Core/CPUID.h
++++ b/FEXCore/Source/Interface/Core/CPUID.h
+@@ -47,6 +47,14 @@ public:
+     }
+ 
+     constexpr uint32_t HypervisorBase = 0x4000'0000;
++    // obsidian: match Rosetta's CPUID byte-for-byte. ROS: Origin's agc accepts the Rosetta
++    // environment, where leaf 1's hypervisor bit is clear and leaves 0x40000000-0x4FFFFFFF
++    // return this fixed value with no hypervisor vendor string. FEX's own "FEXIFEXIEMU"
++    // signature at 0x40000000 names the emulator, and returning zeros is a state no real CPU
++    // shows; agc rejects both, so report exactly what Rosetta does.
++    if (HideHypervisorBit() && Function >= HypervisorBase && Function < 0x5000'0000) {
++      return {0x0000'0007, 0x0000'0340, 0x0000'0340, 0x0000'0000};
++    }
+     if (Function >= HypervisorBase && Function < (HypervisorBase + Hypervisor.size())) {
+       const auto Handler = Hypervisor[Function - HypervisorBase];
+       return (this->*Handler)(Leaf);
