@@ -105,6 +105,10 @@ jobs:
             git -C scripts apply --verbose "$p"
             commit scripts "ci: $(basename "$p" .patch)"
           done
+          for p in "$GITHUB_WORKSPACE/ci/wine-patches/$PATCHSET"/*.patch; do
+            git -C src apply --verbose "$p"
+            commit src "ci: $(basename "$p" .patch)"
+          done
           fex_ref="${{ inputs.fex_ref }}"; [ -n "$fex_ref" ] || fex_ref="$FEX_PIN"
           printf '%s\n' "$fex_ref" > scripts/pins/fex-src.ref
           commit scripts "ci: build FEX from $FEX_REPO at $fex_ref"
