@@ -1,16 +1,14 @@
 cpuid: report the CPU brand as the host does (obsidian: VirtualApple)
 
-FineWine's patch reads Wine's ProcessorNameString and reports it ("Apple M3") for a CPU
-whose ID is unknown. ROS: Origin's anti-cheat rejects an Apple name and accepts Rosetta's
-"VirtualApple @ 2.50GHz", so the brand string is forced to that value instead of the host
-name (the obsidian engine's Capture-9 finding). The override is unconditional, not
-FineWine's ARM_UNKNOWN-only form: athei/wine synthesises a real Apple MIDR (implementer
-0x61, part 0) into the "CP 4000" registry value, which the product table matches as Apple
-Silicon, so a conditional override would leave the real ARM identity exposed. The
-HostFeatures.h half is FineWine's unchanged.
+ROS: Origin's anti-cheat rejects an Apple CPU name and accepts Rosetta's
+"VirtualApple @ 2.50GHz", so the x86 CPUID brand string is forced to that value (the
+obsidian engine's Capture-9 finding). The override is unconditional: athei/wine
+synthesises a real Apple MIDR (implementer 0x61, part 0) into the "CP 4000" registry
+value, which FEX's product table matches as Apple Silicon, so a conditional
+(ARM_UNKNOWN-only) override would leave the real ARM identity exposed.
 
 diff --git a/FEXCore/Source/Interface/Core/CPUID.cpp b/FEXCore/Source/Interface/Core/CPUID.cpp
-index 0c37df4..5eaa7f2 100644
+index bf8a40a..c428503 100644
 --- a/FEXCore/Source/Interface/Core/CPUID.cpp
 +++ b/FEXCore/Source/Interface/Core/CPUID.cpp
 @@ -430,6 +430,18 @@ void CPUIDEmu::SetupHostHybridFlag() {
@@ -21,8 +19,8 @@ index 0c37df4..5eaa7f2 100644
 +  // obsidian (ROS: Origin): force every core's product name to the host string so the
 +  // CPUID brand always reports "VirtualApple @ 2.50GHz". athei/wine synthesises a real
 +  // Apple MIDR (implementer 0x61, part 0) into "CP 4000", which the table above matches
-+  // as Apple Silicon, so FineWine's ARM_UNKNOWN-only override would leave the real ARM
-+  // identity exposed; the anti-cheat rejects an Apple name, so this override is unconditional.
++  // as Apple Silicon, so an ARM_UNKNOWN-only override would leave the real ARM identity
++  // exposed; the anti-cheat rejects an Apple name, so this override is unconditional.
 +  const char* HostName = CTX->HostFeatures.HostProductName;
 +  if (HostName && HostName[0]) {
 +    for (size_t i = 0; i < Cores; ++i) {
@@ -33,33 +31,30 @@ index 0c37df4..5eaa7f2 100644
  
  #else
 diff --git a/FEXCore/include/FEXCore/Core/HostFeatures.h b/FEXCore/include/FEXCore/Core/HostFeatures.h
-index c25d4a4..4989d77 100644
+index 526ecff..d1cdd37 100644
 --- a/FEXCore/include/FEXCore/Core/HostFeatures.h
 +++ b/FEXCore/include/FEXCore/Core/HostFeatures.h
-@@ -135,5 +135,10 @@ struct HostFeatures {
+@@ -153,5 +153,9 @@ struct HostFeatures {
    // The Linux PID of this process. Useful for punching through perf-top information.
    uint32_t ProcessPID {};
    uint32_t pad2 {};
 +
-+  // FineWine: the host's own name for its CPU ("Apple M3"), used for a CPU whose ID is not in
-+  // the product table, which on a Mac is every one (macOS does not tell programs the ID).
-+  // Points at storage the frontend keeps for the life of the process; may be null.
++  // obsidian (ROS: Origin): the host CPU name the x86 CPUID brand string is forced to report
++  // ("VirtualApple @ 2.50GHz"). Points at storage the frontend keeps for the process's life.
 +  const char* HostProductName {};
  };
  } // namespace FEXCore
 diff --git a/Source/Windows/Common/CPUFeatures.cpp b/Source/Windows/Common/CPUFeatures.cpp
-index 75a5237..d65e723 100644
+index 913d99c..18ec5ad 100644
 --- a/Source/Windows/Common/CPUFeatures.cpp
 +++ b/Source/Windows/Common/CPUFeatures.cpp
-@@ -83,10 +83,18 @@ FEXCore::HostFeatures CPUFeatures::FetchHostFeatures(bool IsWine, FEXCore::HostF
-     ERROR_AND_DIE_FMT("Couldn't detect CPU features");
+@@ -102,10 +102,16 @@ FEXCore::HostFeatures CPUFeatures::FetchHostFeatures(bool IsWine, FEXCore::HostF
+     Features.RemoveFeature(FEX::CPUFeatures::Feature::AFP);
    }
  
-+  // obsidian (ROS: Origin): the CPU name in CPUID's brand string is what Rosetta reports,
-+  // "VirtualApple @ 2.50GHz". The game's anti-cheat accepts that brand and rejects the host's
-+  // real name ("Apple M3"), so it is forced here rather than read from Wine's
-+  // ProcessorNameString. CPUID reports it for any CPU whose ID is unknown, which on a Mac is
-+  // every one (macOS does not tell programs the ID; see HostFeatures::HostProductName).
++  // obsidian (ROS: Origin): the x86 CPUID brand string is forced to Rosetta's "VirtualApple
++  // @ 2.50GHz", which the game's anti-cheat accepts and whose host ("Apple ...") name it
++  // rejects. CPUID.cpp applies it to every core (see HostFeatures::HostProductName).
 +  static const char HostProductName[] = "VirtualApple @ 2.50GHz";
 +
    uint64_t CTR = ReadRegU64(Key, "CP 5801");

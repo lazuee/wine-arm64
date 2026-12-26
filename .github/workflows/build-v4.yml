@@ -1,7 +1,7 @@
 name: build v4
 
-# Builds the arm64 Wine bundle of athei/mach9 v0.4.0 with FEX from upstream
-# FEX-Emu/FEX (FEX-2612) plus FineWine's fex-patches/, on GitHub's macOS 27
+# Builds the arm64 Wine bundle of athei/mach9 v0.4.0 with FEX from athei/FEX
+# macos-patched (FEX-2612 + athei's macOS port) plus obsidian's fex-patches/, on GitHub's macOS 27
 # runner (xcode-27), the way
 # mybaixinyu/wowsilicon-arm64 builds it: check out mach9's own build scripts
 # at the release commit, apply this repo's patches, and reuse the signed
@@ -21,7 +21,7 @@ on:
         default: 501796b0ed15759127c2a5f415d31570cdee34f3
         type: string
       fex_ref:
-        description: FEX-Emu/FEX ref to build (empty for the pin in the workflow; FineWine's fex-patches apply on top)
+        description: athei/FEX ref to build (empty for the pin in the workflow; obsidian's fex-patches apply on top)
         default: ""
         type: string
       loader_release:
@@ -38,8 +38,8 @@ defaults:
     shell: bash
 
 env:
-  FEX_REPO: https://github.com/FEX-Emu/FEX
-  FEX_PIN: 76adaa0f69d5534cd4d6978983d3a165ae39242c
+  FEX_REPO: https://github.com/athei/FEX
+  FEX_PIN: 3864e67caf03dd9d23d9acb45832fb2d7ff06d3e
   PATCHSET: v4
 
 jobs:
