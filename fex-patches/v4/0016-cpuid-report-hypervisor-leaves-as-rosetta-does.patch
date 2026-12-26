@@ -1,33 +1,33 @@
-cpuid: report the hidden hypervisor leaves as Rosetta does
+cpuid: report the hypervisor leaves as Rosetta does
 
-ROS: Origin's anti-cheat (agc / NetEase AlphaGuard) reads CPUID leaf 0x40000000
-whatever the hypervisor bit says, as copy protection's virtual-machine checks do,
-and rejects the process unless it matches Rosetta - the x86 translation CrossOver
-runs under, which agc accepts. Measured under Rosetta, leaf 1's hypervisor bit is
-clear and leaves 0x40000000-0x4FFFFFFF return a fixed value (eax=7, ebx=ecx=0x340,
-edx=0) carrying no hypervisor vendor string.
+ROS: Origin's anti-cheat (agc / NetEase AlphaGuard) reads CPUID leaf 0x40000000 and
+rejects the process - "Suspicious Tool Found" - when it finds FEX's "FEXIFEXIEMU"
+signature, which names the emulator. It accepts Rosetta, the x86 translation CrossOver
+runs under; measured there, leaves 0x40000000-0x4FFFFFFF return a fixed value (eax=7,
+ebx=ecx=0x340, edx=0) with no hypervisor vendor string.
 
-With the bit hidden FEX answered these leaves with its own "FEXIFEXIEMU" signature,
-which names the emulator, or - in the previous form of this patch - with zeros, a
-state no real CPU shows; agc rejected both. Report exactly what Rosetta does instead,
-so the FEX environment is indistinguishable from the accepted CrossOver one.
+agc must run with the hypervisor bit of CPUID leaf 1 visible: hiding it (the companion
+patch 0026, now dropped) makes agc quit before it starts, where Rosetta - which keeps the
+bit clear - is tolerated but FEX is not. So rather than tie the leaf rewrite to the hidden
+bit, answer 0x40000000-0x4FFFFFFF with Rosetta's value unconditionally, leaving the
+hypervisor bit as FEX reports it.
 
 A local obsidian patch; not for upstream (FEX does not take AI-written code).
 
 diff --git a/FEXCore/Source/Interface/Core/CPUID.h b/FEXCore/Source/Interface/Core/CPUID.h
-index e1e6dd2..f89c101 100644
+index e1e6dd2..9f717a7 100644
 --- a/FEXCore/Source/Interface/Core/CPUID.h
 +++ b/FEXCore/Source/Interface/Core/CPUID.h
 @@ -47,6 +47,14 @@ public:
      }
  
      constexpr uint32_t HypervisorBase = 0x4000'0000;
-+    // obsidian: match Rosetta's CPUID byte-for-byte. ROS: Origin's agc accepts the Rosetta
-+    // environment, where leaf 1's hypervisor bit is clear and leaves 0x40000000-0x4FFFFFFF
-+    // return this fixed value with no hypervisor vendor string. FEX's own "FEXIFEXIEMU"
-+    // signature at 0x40000000 names the emulator, and returning zeros is a state no real CPU
-+    // shows; agc rejects both, so report exactly what Rosetta does.
-+    if (HideHypervisorBit() && Function >= HypervisorBase && Function < 0x5000'0000) {
++    // obsidian: ROS: Origin's agc reads CPUID leaf 0x40000000 and rejects the process when it
++    // finds FEX's "FEXIFEXIEMU" signature (a known emulator "tool"). agc must run with the
++    // hypervisor bit visible - hiding it makes agc quit before it starts - so strip the signature
++    // unconditionally instead: answer leaves 0x40000000-0x4FFFFFFF with the value Rosetta returns
++    // there (eax=7, ebx=ecx=0x340, edx=0, no vendor string), which agc accepts on CrossOver.
++    if (Function >= HypervisorBase && Function < 0x5000'0000) {
 +      return {0x0000'0007, 0x0000'0340, 0x0000'0340, 0x0000'0000};
 +    }
      if (Function >= HypervisorBase && Function < (HypervisorBase + Hypervisor.size())) {
