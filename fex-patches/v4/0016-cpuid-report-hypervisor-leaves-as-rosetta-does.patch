@@ -1,35 +1,70 @@
-cpuid: report the hypervisor leaves as Rosetta does
+cpuid: present the CPU identical to Rosetta (obsidian)
 
-ROS: Origin's anti-cheat (agc / NetEase AlphaGuard) reads CPUID leaf 0x40000000 and
-rejects the process - "Suspicious Tool Found" - when it finds FEX's "FEXIFEXIEMU"
-signature, which names the emulator. It accepts Rosetta, the x86 translation CrossOver
-runs under; measured there, leaves 0x40000000-0x4FFFFFFF return a fixed value (eax=7,
-ebx=ecx=0x340, edx=0) with no hypervisor vendor string.
+ROS: Origin's anti-cheat (agc / NetEase AlphaGuard) fingerprints the CPU through CPUID. It
+single-steps leaf 1 with the trap flag and checks the processor identity; it rejects the
+process unless the profile matches the one Rosetta (CrossOver's x86 translator) presents,
+which it tolerates. FEX reports a full modern Comet Lake - max basic leaf 0x16, leaf 7 with
+AVX2/BMI, real cache and extended leaves - while Rosetta presents a restricted Westmere-class
+profile (max leaf 0xD, leaf 7 zero, every out-of-range leaf a fixed stub). The mismatch sends
+agc's detection VM down a branch that ends in a wild jump to unmapped memory and the process
+dies; on Rosetta the same code runs.
 
-agc must run with the hypervisor bit of CPUID leaf 1 visible: hiding it (the companion
-patch 0026, now dropped) makes agc quit before it starts, where Rosetta - which keeps the
-bit clear - is tolerated but FEX is not. So rather than tie the leaf rewrite to the hidden
-bit, answer 0x40000000-0x4FFFFFFF with Rosetta's value unconditionally, leaving the
-hypervisor bit as FEX reports it.
+Answer CPUID byte-identical to Rosetta, measured from it on Apple silicon: the specific leaves
+0, 1, 2, 4, 5, 6, 7 and 0xD, the extended leaves 0x8000'0000/1/6/7/8, and any leaf above
+Rosetta's maximums (basic > 0xD, extended > 0x8000'0008, and all of 0x4000'0000) returning its
+stub {7, 0x340, 0x340, 0}. The brand string (0x8000'0002-0004) stays with patch 0003.
 
-A local obsidian patch; not for upstream (FEX does not take AI-written code).
-
+Replaces the earlier 0x4000'0000-only rewrite: that stub is now one case of the full match.
+The measured leaf-1 value already carries the hypervisor bit clear, as the companion patch 0026
+also ensures. A local obsidian patch; not for upstream (FEX does not take AI-written code).
 diff --git a/FEXCore/Source/Interface/Core/CPUID.h b/FEXCore/Source/Interface/Core/CPUID.h
-index e1e6dd2..9f717a7 100644
+index e1e6dd2..f3a38c8 100644
 --- a/FEXCore/Source/Interface/Core/CPUID.h
 +++ b/FEXCore/Source/Interface/Core/CPUID.h
-@@ -47,6 +47,14 @@ public:
-     }
+@@ -41,6 +41,46 @@ public:
+   constexpr static uint64_t CACHELINE_SIZE = 64;
  
-     constexpr uint32_t HypervisorBase = 0x4000'0000;
-+    // obsidian: ROS: Origin's agc reads CPUID leaf 0x40000000 and rejects the process when it
-+    // finds FEX's "FEXIFEXIEMU" signature (a known emulator "tool"). agc must run with the
-+    // hypervisor bit visible - hiding it makes agc quit before it starts - so strip the signature
-+    // unconditionally instead: answer leaves 0x40000000-0x4FFFFFFF with the value Rosetta returns
-+    // there (eax=7, ebx=ecx=0x340, edx=0, no vendor string), which agc accepts on CrossOver.
-+    if (Function >= HypervisorBase && Function < 0x5000'0000) {
+   FEXCore::CPUID::FunctionResults RunFunction(uint32_t Function, uint32_t Leaf) const {
++    // obsidian: ROS: Origin's anti-cheat (agc / NetEase AlphaGuard) fingerprints the CPU through
++    // CPUID - it single-steps leaf 1 and checks the identity - and rejects the process when the
++    // profile is not the one Rosetta (CrossOver's x86 translator) presents, which it accepts. FEX
++    // otherwise reports a full modern Comet Lake (max leaf 0x16, leaf 7 with AVX2/BMI, real cache
++    // and extended leaves), nothing like Rosetta's restricted Westmere-class profile. Answer CPUID
++    // byte-identical to Rosetta, measured from it on Apple silicon: specific leaves below, and any
++    // leaf above Rosetta's maximums (basic > 0xD, extended > 0x8000'0008, and all of 0x4000'0000)
++    // collapsing to its fixed stub {7, 0x340, 0x340, 0}. The brand string (0x8000'0002-0004) is
++    // left to patch 0003. A local obsidian patch; not for upstream (FEX does not take AI code).
++    switch (Function) {
++    case 0x0000'0000: return {0x0000'000D, 0x756E6547, 0x6C65746E, 0x49656E69};
++    case 0x0000'0001: return {0x0002'06C0, 0x0001'0800, 0x0298'220F, 0x0F8B'8B15};
++    case 0x0000'0002: return {0x00FF'FF01, 0x00FF'FFFF, 0x00FF'FFFF, 0x00FF'FFFF};
++    case 0x0000'0004:
++      switch (Leaf) {
++      case 0: return {0x0000'0121, 0x01C0'003F, 0x0000'00FF, 0x0000'0001};
++      case 1: return {0x0000'0122, 0x01C0'003F, 0x0000'00FF, 0x0000'0001};
++      case 2: return {0x0C00'C143, 0x03C0'003F, 0x0000'1FFF, 0x0000'0001};
++      default: return {0, 0, 0, 0};
++      }
++    case 0x0000'0005: return {0x0000'0040, 0x0000'0040, 0, 0};
++    case 0x0000'0006: return {0, 0, 0, 0};
++    case 0x0000'0007: return {0, 0, 0, 0};
++    case 0x0000'000D:
++      switch (Leaf) {
++      case 0: return {0x0000'0007, 0x0000'0340, 0x0000'0340, 0};
++      case 2: return {0x0000'0100, 0x0000'0240, 0, 0};
++      default: return {0, 0, 0, 0};
++      }
++    case 0x8000'0000: return {0x8000'0008, 0, 0, 0};
++    case 0x8000'0001: return {0, 0, 0x0000'0001, 0x2810'0800};
++    case 0x8000'0006: return {0, 0, 0x2000'8040, 0};
++    case 0x8000'0007: return {0, 0, 0, 0x0000'0100};
++    case 0x8000'0008: return {0x0000'3028, 0, 0, 0};
++    default: break;
++    }
++    if ((Function > 0x0000'000D && Function < 0x8000'0000) || Function > 0x8000'0008) {
 +      return {0x0000'0007, 0x0000'0340, 0x0000'0340, 0x0000'0000};
 +    }
-     if (Function >= HypervisorBase && Function < (HypervisorBase + Hypervisor.size())) {
-       const auto Handler = Hypervisor[Function - HypervisorBase];
++
+     if (Function < Primary.size()) {
+       const auto Handler = Primary[Function];
        return (this->*Handler)(Leaf);
