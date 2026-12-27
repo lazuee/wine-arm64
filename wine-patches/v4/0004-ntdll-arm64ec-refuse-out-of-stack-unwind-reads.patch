@@ -1,0 +1,167 @@
+ntdll: arm64ec: refuse x64 unwind reads that leave the thread stack
+
+Patch 0003 ends the exception search when virtual_unwind *returns* an
+error, but it cannot catch a page fault *inside* RtlVirtualUnwind2. A
+VMProtect/TenProtect-packed x64 function (the NetEase AlphaGuard
+"agc.exe" protector, .tvm0/.tp sections) can be unwound with a garbage
+frame-register (RBP) value: the unwinder then computes a saved-register
+address far outside the stack and faults reading it. That fault is a new
+exception whose own dispatch walks the same broken frame and faults
+again, each level deeper, until the frame falls outside the stack and the
+thread is killed with "Exception frame is not in stack limits". The game
+quits on launch (observed with ROS: Origin's agc under FEX: the x64
+single-step CPUID probe is delivered fine, but a later c0000005 the
+protector raises cannot be dispatched).
+
+When unwinding the current thread's own x64 stack, bound every read the
+x64 unwinder makes from the frame register or from Rsp to the stack
+limits, and return STATUS_BAD_FUNCTION_TABLE instead of dereferencing an
+address outside it. virtual_unwind then reports the failure and patch
+0003 ends the search cleanly, without the nested-fault recursion. The
+guard is scoped to arm64ec and to the case where Rsp already lies in the
+thread stack, so a foreign-context RtlVirtualUnwind2 call is unaffected.
+
+This is the Wine side of hadron#152 (question 1: "refuse a frame computed
+from the frame register that lies outside the thread's stack").
+
+diff --git a/dlls/ntdll/unwind.c b/dlls/ntdll/unwind.c
+index 17b509a..60288fe 100644
+--- a/dlls/ntdll/unwind.c
++++ b/dlls/ntdll/unwind.c
+@@ -2072,6 +2072,10 @@ NTSTATUS WINAPI RtlVirtualUnwind2( ULONG type, ULONG_PTR base, ULONG_PTR pc,
+     struct UNWIND_INFO *info;
+     unsigned int i, prolog_offset;
+     BOOL mach_frame = FALSE, chained = FALSE;
++#ifdef __arm64ec__
++    ULONG64 ec_stack_low = 0, ec_stack_high = 0;
++    BOOL ec_check = FALSE;
++#endif
+ 
+ #ifdef __arm64ec__
+     if (RtlIsEcCode( pc ))
+@@ -2095,8 +2099,30 @@ NTSTATUS WINAPI RtlVirtualUnwind2( ULONG type, ULONG_PTR base, ULONG_PTR pc,
+ 
+     frame = *frame_ret = context->Rsp;
+ 
++#ifdef __arm64ec__
++    /* A protector-packed x64 function (VMProtect/TenProtect, in a .tvm/.tp
++     * section) can be unwound with a garbage frame-register value, so the
++     * unwinder computes a saved-register address outside the stack and
++     * page-faults reading it.  Dispatching that fault re-enters the same broken
++     * frame and grows the native stack until the thread is killed (hadron#152).
++     * When unwinding the current thread's own x64 stack, refuse a read that
++     * leaves it and end the unwind cleanly instead of faulting. */
++    ec_stack_low  = (ULONG64)NtCurrentTeb()->Tib.StackLimit;
++    ec_stack_high = (ULONG64)NtCurrentTeb()->Tib.StackBase;
++    ec_check = (context->Rsp >= ec_stack_low && context->Rsp < ec_stack_high);
++#define EC_STACK_OK(a) (!ec_check || ((ULONG64)(a) >= ec_stack_low && (ULONG64)(a) + sizeof(ULONG64) <= ec_stack_high))
++#endif
++
+     if (!function)  /* leaf function */
+     {
++#ifdef __arm64ec__
++        if (!EC_STACK_OK( context->Rsp ))
++        {
++            WARN( "arm64ec: leaf return address at %I64x outside x64 stack %I64x-%I64x\n",
++                  context->Rsp, ec_stack_low, ec_stack_high );
++            return STATUS_BAD_FUNCTION_TABLE;
++        }
++#endif
+         context->Rip = *(ULONG64 *)context->Rsp;
+         context->Rsp += sizeof(ULONG64);
+         if (type) *data = NULL;
+@@ -2118,7 +2144,17 @@ NTSTATUS WINAPI RtlVirtualUnwind2( ULONG type, ULONG_PTR base, ULONG_PTR pc,
+         }
+ 
+         if (info->frame_reg)
++        {
+             frame = get_int_reg( context, info->frame_reg ) - info->frame_offset * 16;
++#ifdef __arm64ec__
++            if (ec_check && (frame < ec_stack_low || frame >= ec_stack_high))
++            {
++                WARN( "arm64ec: frame register %u gives %I64x outside x64 stack %I64x-%I64x; ending unwind\n",
++                      info->frame_reg, frame, ec_stack_low, ec_stack_high );
++                return STATUS_BAD_FUNCTION_TABLE;
++            }
++#endif
++        }
+ 
+         /* check if in prolog */
+         if (pc >= base + function->BeginAddress && pc < base + function->BeginAddress + info->prolog)
+@@ -2147,6 +2183,9 @@ NTSTATUS WINAPI RtlVirtualUnwind2( ULONG type, ULONG_PTR base, ULONG_PTR pc,
+             switch (info->opcodes[i].code)
+             {
+             case UWOP_PUSH_NONVOL:  /* pushq %reg */
++#ifdef __arm64ec__
++                if (!EC_STACK_OK( context->Rsp )) return STATUS_BAD_FUNCTION_TABLE;
++#endif
+                 set_int_reg( context, ctx_ptr, info->opcodes[i].info, (ULONG64 *)context->Rsp );
+                 context->Rsp += sizeof(ULONG64);
+                 break;
+@@ -2162,18 +2201,30 @@ NTSTATUS WINAPI RtlVirtualUnwind2( ULONG type, ULONG_PTR base, ULONG_PTR pc,
+                 break;
+             case UWOP_SAVE_NONVOL:  /* movq %reg,n(%rsp) */
+                 off = frame + *(USHORT *)&info->opcodes[i+1] * 8;
++#ifdef __arm64ec__
++                if (!EC_STACK_OK( off )) return STATUS_BAD_FUNCTION_TABLE;
++#endif
+                 set_int_reg( context, ctx_ptr, info->opcodes[i].info, (ULONG64 *)off );
+                 break;
+             case UWOP_SAVE_NONVOL_FAR:  /* movq %reg,nn(%rsp) */
+                 off = frame + *(DWORD *)&info->opcodes[i+1];
++#ifdef __arm64ec__
++                if (!EC_STACK_OK( off )) return STATUS_BAD_FUNCTION_TABLE;
++#endif
+                 set_int_reg( context, ctx_ptr, info->opcodes[i].info, (ULONG64 *)off );
+                 break;
+             case UWOP_SAVE_XMM128:  /* movaps %xmmreg,n(%rsp) */
+                 off = frame + *(USHORT *)&info->opcodes[i+1] * 16;
++#ifdef __arm64ec__
++                if (!EC_STACK_OK( off )) return STATUS_BAD_FUNCTION_TABLE;
++#endif
+                 set_float_reg( context, ctx_ptr, info->opcodes[i].info, (M128A *)off );
+                 break;
+             case UWOP_SAVE_XMM128_FAR:  /* movaps %xmmreg,nn(%rsp) */
+                 off = frame + *(DWORD *)&info->opcodes[i+1];
++#ifdef __arm64ec__
++                if (!EC_STACK_OK( off )) return STATUS_BAD_FUNCTION_TABLE;
++#endif
+                 set_float_reg( context, ctx_ptr, info->opcodes[i].info, (M128A *)off );
+                 break;
+             case UWOP_PUSH_MACHFRAME:
+@@ -2191,6 +2242,10 @@ NTSTATUS WINAPI RtlVirtualUnwind2( ULONG type, ULONG_PTR base, ULONG_PTR pc,
+                 if (info->opcodes[i].info)
+                     context->Rsp += 0x8;
+ 
++#ifdef __arm64ec__
++                if (!EC_STACK_OK( context->Rsp ) || !EC_STACK_OK( context->Rsp + 24 ))
++                    return STATUS_BAD_FUNCTION_TABLE;
++#endif
+                 context->Rip = *(ULONG64 *)context->Rsp;
+                 context->Rsp = *(ULONG64 *)(context->Rsp + 24);
+                 mach_frame = TRUE;
+@@ -2211,6 +2266,14 @@ NTSTATUS WINAPI RtlVirtualUnwind2( ULONG type, ULONG_PTR base, ULONG_PTR pc,
+ 
+     if (!mach_frame)
+     {
++#ifdef __arm64ec__
++        if (!EC_STACK_OK( context->Rsp ))
++        {
++            WARN( "arm64ec: return address at %I64x outside x64 stack %I64x-%I64x; ending unwind\n",
++                  context->Rsp, ec_stack_low, ec_stack_high );
++            return STATUS_BAD_FUNCTION_TABLE;
++        }
++#endif
+         /* now pop return address */
+         context->Rip = *(ULONG64 *)context->Rsp;
+         context->Rsp += sizeof(ULONG64);
+@@ -2224,6 +2287,9 @@ NTSTATUS WINAPI RtlVirtualUnwind2( ULONG type, ULONG_PTR base, ULONG_PTR pc,
+     if (handler_ret) *handler_ret = (PEXCEPTION_ROUTINE)((char *)base + handler_data->handler);
+     *data = &handler_data->handler + 1;
+     return STATUS_SUCCESS;
++#ifdef __arm64ec__
++#undef EC_STACK_OK
++#endif
+ }
+ 
+ 
