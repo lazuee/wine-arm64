@@ -1,0 +1,52 @@
+windows: hide the hypervisor CPUID bit from x86 guests by default (obsidian)
+
+Ported from lazuee/FEX 1057d3bbf. FEX on Wine is userspace emulation on bare hardware, not a
+virtual machine, but FEX-2612 advertises the hypervisor CPUID bit and the 0x40000000 vendor
+leaf by default; ROS: Origin anti-cheat (and other DRM) then treats the process as a VM and
+quits, where Rosetta - reporting bare metal - is accepted. FineWine sets FEX_HIDEHYPERVISORBIT=1
+from its own launcher; the obsidian engine has no such launcher, so both Windows front ends
+default the option on unless the user set it. Patch 0016 then also zeroes the 0x40000000 leaves
+when the bit is hidden.
+
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+index 6e43740..424a561 100644
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -810,6 +810,16 @@ NTSTATUS ProcessInit() {
+ 
+   FEXCore::Config::Set(FEXCore::Config::CONFIG_IS64BIT_MODE, "1");
+ 
++  // obsidian: FEX on Wine runs as userspace emulation on bare hardware, not inside a
++  // hypervisor. Advertising the hypervisor CPUID bit and the 0x4000'0000 vendor leaf makes some
++  // Windows anti-cheat and DRM treat the process as a virtual machine and refuse to run, where
++  // Rosetta - which reports bare metal - is accepted. FineWine sets FEX_HIDEHYPERVISORBIT=1 from
++  // its launcher; the obsidian engine has no such launcher, so default to hiding it here unless
++  // the user chose a value.
++  if (!FEXCore::Config::Exists(FEXCore::Config::CONFIG_HIDEHYPERVISORBIT)) {
++    FEXCore::Config::Set(FEXCore::Config::CONFIG_HIDEHYPERVISORBIT, "1");
++  }
++
+   FEXCore::Profiler::Init("", "");
+ 
+   SignalDelegator = fextl::make_unique<FEX::DummyHandlers::DummySignalDelegator>();
+diff --git a/Source/Windows/WOW64/Module.cpp b/Source/Windows/WOW64/Module.cpp
+index a2c0df4..671666a 100644
+--- a/Source/Windows/WOW64/Module.cpp
++++ b/Source/Windows/WOW64/Module.cpp
+@@ -629,6 +629,16 @@ void BTCpuProcessInit() {
+   FEXCore::Config::Set(FEXCore::Config::CONFIG_APP_FILENAME, ExecutablePath);
+   FEXCore::Config::Set(FEXCore::Config::CONFIG_APP_CONFIG_NAME, ExecutableName);
+ 
++  // obsidian: FEX on Wine runs as userspace emulation on bare hardware, not inside a
++  // hypervisor. Advertising the hypervisor CPUID bit and the 0x4000'0000 vendor leaf makes some
++  // Windows anti-cheat and DRM treat the process as a virtual machine and refuse to run, where
++  // Rosetta - which reports bare metal - is accepted. FineWine sets FEX_HIDEHYPERVISORBIT=1 from
++  // its launcher; the obsidian engine has no such launcher, so default to hiding it here unless
++  // the user chose a value.
++  if (!FEXCore::Config::Exists(FEXCore::Config::CONFIG_HIDEHYPERVISORBIT)) {
++    FEXCore::Config::Set(FEXCore::Config::CONFIG_HIDEHYPERVISORBIT, "1");
++  }
++
+   FEXCore::Profiler::Init("", "");
+ 
+   SignalDelegator = fextl::make_unique<FEX::DummyHandlers::DummySignalDelegator>();
