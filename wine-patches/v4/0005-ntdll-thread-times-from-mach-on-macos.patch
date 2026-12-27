@@ -1,0 +1,51 @@
+ntdll: report per-thread CPU times from mach on macOS
+
+get_thread_times() had no macOS implementation: the #else branch logged
+"not implemented on this platform" and returned FALSE. NtQueryInformationThread
+then left KernelTime/UserTime at zero for any real thread handle (the times()
+fallback applies only to the GetCurrentThread pseudo-handle), so a thread that
+had just burned CPU reported zero elapsed time.
+
+ROS: Origin's NetEase AlphaGuard ("agc.exe") times its own single-step CPUID
+probe with ThreadTimes; zero elapsed CPU time is impossible on real hardware,
+so the protector treats it as an instrumented/emulated host and self-destructs
+(a wild jump to an unmapped address on launch).
+
+get_unix_tid() stores mach_thread_self(), a thread port name valid across the
+owning task, so thread_info(THREAD_BASIC_INFO) resolves any thread of our own
+process. unix_pid == getpid() confirms the port is in our namespace before use;
+other processes fall through to the existing behavior.
+
+diff --git a/dlls/ntdll/unix/thread.c b/dlls/ntdll/unix/thread.c
+index 59f21a0..48787b4 100644
+--- a/dlls/ntdll/unix/thread.c
++++ b/dlls/ntdll/unix/thread.c
+@@ -2092,6 +2092,28 @@ BOOL get_thread_times(int unix_pid, int unix_tid, LARGE_INTEGER *kernel_time, LA
+     }
+     procstat_close(pstat);
+     return ret;
++#elif defined(__APPLE__)
++    /* get_unix_tid() stores mach_thread_self(), a thread port name valid
++     * across the owning task, so thread_info() resolves any thread of our own
++     * process; unix_pid == getpid() confirms the port is in our namespace.
++     * Without this, ThreadTimes reports zero CPU time for a real thread handle,
++     * which anti-cheat code reads as an instrumented or emulated environment. */
++    if (unix_pid == getpid())
++    {
++        struct thread_basic_info info;
++        mach_msg_type_number_t count = THREAD_BASIC_INFO_COUNT;
++
++        if (thread_info( (thread_act_t)unix_tid, THREAD_BASIC_INFO,
++                         (thread_info_t)&info, &count ) == KERN_SUCCESS)
++        {
++            kernel_time->QuadPart = (ULONGLONG)info.system_time.seconds * 10000000
++                                    + (ULONGLONG)info.system_time.microseconds * 10;
++            user_time->QuadPart   = (ULONGLONG)info.user_time.seconds * 10000000
++                                    + (ULONGLONG)info.user_time.microseconds * 10;
++            return TRUE;
++        }
++    }
++    return FALSE;
+ #else
+     static int once;
+     if (!once++) FIXME("not implemented on this platform\n");
